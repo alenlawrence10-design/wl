@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>For My Kunjipenn</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #06040a;
+    font-family: "Courier New", monospace;
+    color: #ffe8f0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  #status {
+    position: relative;
+    z-index: 10;
+    max-width: 460px;
+    padding: 20px 26px;
+    border-radius: 14px;
+    background: rgba(20, 8, 24, 0.9);
+    border: 1px solid rgba(255, 160, 190, 0.35);
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.6;
+    display: none;
+  }
+  h1 {
+    position: fixed;
+    bottom: calc(4.5vh + env(safe-area-inset-bottom, 0px));
+    left: 0;
+    right: 0;
+    margin: 0;
+    text-align: center;
+    font-family: Georgia, serif;
+    font-weight: 400;
+    font-size: clamp(16px, 3.6vw, 26px);
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: #ffe8f0;
+    text-shadow: 0 0 22px rgba(255, 100, 145, 0.65), 0 2px 8px #000;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 1.8s ease;
+  }
+  h1.show { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status"></div>
+<h1 id="cap">for my kunjipenn</h1>
+
+<script>
+const IMG_SRC = 'images/eyes.png';
+const CHARS = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+
+const C = document.getElementById('c');
+const X = C.getContext('2d');
+const statusEl = document.getElementById('status');
+const cap = document.getElementById('cap');
+
+let W = 0, H = 0, DPR = 1, COLS = 380, ROWS = 0, DATA = [], t0 = 0;
+let baked = null;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth;
+  H = innerHeight;
+  C.width = W * DPR;
+  C.height = H * DPR;
+  X.setTransform(DPR, 0, 0, DPR, 0, 0);
+  baked = null; // re-bake on resize
+}
+addEventListener('resize', resize);
+resize();
+
+function showMsg(html) {
+  statusEl.innerHTML = html;
+  statusEl.style.display = 'block';
+}
+
+const im = new Image();
+im.onload = () => {
+  ROWS = Math.max(40, Math.round(COLS * (im.height / im.width) * 0.65));
+  const off = document.createElement('canvas');
+  off.width = COLS;
+  off.height = ROWS;
+  const q = off.getContext('2d');
+  q.drawImage(im, 0, 0, COLS, ROWS);
+
+  let d;
+  try {
+    d = q.getImageData(0, 0, COLS, ROWS).data;
+  } catch (err) {
+    showMsg(
+      '<strong>Chrome blocked local pixel reading (file://)</strong><br><br>' +
+      'Open this at <code>http://localhost:8000/eye.html</code> while your Python server is running.'
+    );
+    return;
+  }
+
+  DATA = [];
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const i = (y * COLS + x) * 4;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const idx = Math.min(CHARS.length - 1, Math.max(1, Math.floor(lum * CHARS.length)));
+      DATA.push([x, y, CHARS[idx], r, g, b]);
+    }
+  }
+  t0 = performance.now() / 1000;
+  cap.classList.add('show');
+};
+
+im.onerror = () => {
+  showMsg(
+    'Could not find <code>images/eyes.png</code>.<br>' +
+    'Make sure the folder is named <b>images</b> and the photo inside is named <b>eyes.png</b>.'
+  );
+};
+
+im.src = IMG_SRC;
+
+function bakeStatic() {
+  const cv = document.createElement('canvas');
+  cv.width = W * DPR;
+  cv.height = H * DPR;
+  const q = cv.getContext('2d');
+  q.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const cw = Math.min((W * 0.96) / COLS, (H * 0.80) / (ROWS * 1.45));
+  const ch = cw * 1.45;
+  const sx = (W - COLS * cw) / 2;
+  const sy = (H - ROWS * ch) / 2 - H * 0.03;
+
+  q.font = `bold ${Math.max(2.4, cw * 1.42)}px "Courier New", monospace`;
+  q.textAlign = 'center';
+  q.textBaseline = 'middle';
+
+  for (let i = 0; i < DATA.length; i++) {
+    const [x, y, chVal, r, g, b] = DATA[i];
+    q.fillStyle = `rgb(${r},${g},${b})`;
+    q.fillText(chVal, sx + x * cw, sy + y * ch);
+  }
+  baked = cv;
+}
+
+function loop(ms) {
+  const t = ms / 1000 - t0;
+  X.clearRect(0, 0, W, H);
+
+  if (DATA.length) {
+    // Once reveal finishes, draw cached high-res canvas with a gentle breathing glow
+    if (t > 2.6) {
+      if (!baked) bakeStatic();
+      X.globalAlpha = 0.94 + 0.06 * Math.sin(t * 1.6);
+      X.drawImage(baked, 0, 0, W, H);
+      X.globalAlpha = 1;
+    } else {
+      const cw = Math.min((W * 0.96) / COLS, (H * 0.80) / (ROWS * 1.45));
+      const ch = cw * 1.45;
+      const sx = (W - COLS * cw) / 2;
+      const sy = (H - ROWS * ch) / 2 - H * 0.03;
+      X.font = `bold ${Math.max(2.4, cw * 1.42)}px "Courier New", monospace`;
+      X.textAlign = 'center';
+      X.textBaseline = 'middle';
+
+      for (let i = 0; i < DATA.length; i++) {
+        const [x, y, chVal, r, g, b] = DATA[i];
+        const dist = Math.hypot(x / COLS - 0.5, y / ROWS - 0.5);
+        const p = Math.max(0, Math.min(1, (t - dist * 1.35) / 0.8));
+        if (p <= 0) continue;
+        const e = 1 - Math.pow(1 - p, 3);
+        X.fillStyle = `rgba(${r},${g},${b},${e})`;
+        X.fillText(chVal, sx + x * cw, sy + y * ch + (1 - e) * 6);
+      }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

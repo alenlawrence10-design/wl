@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bee's Garden</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(ellipse at 50% 38%, #181336 0%, #0c091f 52%, #04030b 100%);
+    font-family: Georgia, "Times New Roman", serif;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  .caption {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(4.2vh + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    pointer-events: none;
+    opacity: 0;
+    animation: fadeUp 2.6s ease 1.0s forwards;
+  }
+  .caption h1 {
+    margin: 0;
+    font-size: clamp(16px, 3.8vw, 26px);
+    font-weight: 400;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: rgba(255, 240, 246, 0.94);
+    text-shadow: 0 0 24px rgba(180, 140, 255, 0.6), 0 2px 10px rgba(0, 0, 0, 0.85);
+  }
+  .caption p {
+    margin: 9px 0 0;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(220, 215, 245, 0.48);
+  }
+  #replay {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 10;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgba(245, 235, 255, 0.85);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 20px;
+    padding: 7px 14px;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: background 0.25s;
+  }
+  #replay:hover { background: rgba(255, 255, 255, 0.2); }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<button id="replay">Replay Pan</button>
+<div class="caption">
+  <h1>for my kunjipenn</h1>
+  <p>move or A / D to steer · hold to glide faster</p>
+</div>
+
+<script>
+const TAU = Math.PI * 2;
+const TILE_X = 24.0;
+const TILE_Z = 26.0;
+
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: false });
+if (!gl) {
+  document.body.innerHTML = '<p style="color:#eee;text-align:center;margin-top:45vh">WebGL is not supported on this browser.</p>';
+  throw new Error('No WebGL');
+}
+
+let _s = 20261218;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix = (a, b, t) => a + (b - a) * t;
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+const PTS = [];
+const POLLEN = [];
+
+function put(arr, p, c, seed, size) {
+  arr.push(p[0], p[1], p[2], c[0], c[1], c[2], seed, size);
+}
+
+function frame(center, axis) {
+  const Z = norm(axis);
+  let X = cross([0, 1, 0], Z);
+  if (Math.hypot(...X) < 1e-3) X = [1, 0, 0];
+  X = norm(X);
+  const Y = cross(Z, X);
+  return {
+    pt: p => [
+      center[0] + X[0] * p[0] + Y[0] * p[1] + Z[0] * p[2],
+      center[1] + X[1] * p[0] + Y[1] * p[1] + Z[1] * p[2],
+      center[2] + X[2] * p[0] + Y[2] * p[1] + Z[2] * p[2],
+    ],
+  };
+}
+
+const LILY_C = {
+  crimson: [0.94, 0.14, 0.36],
+  deep:    [0.44, 0.02, 0.15],
+  pink:    [1.00, 0.46, 0.66],
+  ivory:   [1.00, 0.94, 0.97],
+  nectar:  [1.00, 0.88, 0.30],
+  pistil:  [0.62, 0.82, 0.38],
+  anther:  [1.00, 0.62, 0.16],
+};
+
+const HYD_C = {
+  deepBlue: [0.22, 0.38, 0.90],
+  skyBlue:  [0.48, 0.74, 1.00],
+  lavender: [0.70, 0.52, 0.98],
+  blush:    [0.96, 0.62, 0.86],
+  cream:    [0.96, 0.98, 1.00],
+  center:   [0.98, 0.94, 0.60],
+};
+
+const GRASS_BASE = [0.05, 0.19, 0.11];
+const GRASS_MID  = [0.13, 0.40, 0.21];
+const GRASS_TIP  = [0.30, 0.64, 0.34];
+
+// --- DETAILED LILY ---
+function addLilyPlant(bx, bz, height, scale, faceAngle) {
+  const bendX = rnd(-0.15, 0.15), bendZ = rnd(-0.15, 0.15);
+  const top = [bx + bendX, height, bz + bendZ];
+
+  // Stem
+  for (let i = 0; i < 180; i++) {
+    const t = rand(), th = rnd(0, TAU), r = 0.022 * scale;
+    const col = mix3(GRASS_BASE, GRASS_MID, t * 0.8);
+    put(PTS, [bx + bendX * t * t + Math.cos(th) * r, t * height, bz + bendZ * t * t + Math.sin(th) * r], col, rand(), 0.95);
+  }
+
+  // Slender lily leaves
+  for (let l = 0; l < 4; l++) {
+    const lt = 0.18 + l * 0.17;
+    const lx = bx + bendX * lt * lt, ly = lt * height, lz = bz + bendZ * lt * lt;
+    const az = faceAngle + l * 1.7 + rnd(-0.28, 0.28);
+    const ca = Math.cos(az), sa = Math.sin(az);
+    const L = 0.52 * scale, W = 0.072 * scale;
+    for (let i = 0; i < 85; i++) {
+      const u = rand(), v = rnd(-1, 1);
+      const w = W * Math.sin(Math.PI * Math.pow(u, 0.75));
+      const r = u * L, lat = v * w;
+      const yOff = 0.25 * L * u - 0.30 * L * u * u;
+      put(PTS, [lx + ca * r - sa * lat, ly + yOff, lz + sa * r + ca * lat], mix3(GRASS_BASE, GRASS_TIP, u * 0.75), rand(), 0.9);
+    }
+  }
+
+  const axis = norm([Math.cos(faceAngle) * 0.65, 0.68, Math.sin(faceAngle) * 0.65]);
+  const fr = frame(top, axis);
+  const L = 0.54 * scale;
+  const rot0 = rnd(0, TAU);
+  const tintWhite = rand() < 0.32;
+
+  // 6 high-detail ruffled lily petals
+  for (let k = 0; k < 2; k++) {
+    for (let p = 0; p < 3; p++) {
+      const az = rot0 + p * (TAU / 3) + (k ? TAU / 6 : 0) + rnd(-0.08, 0.08);
+      const ca = Math.cos(az), sa = Math.sin(az);
+      const pL = L * rnd(0.92, 1.08), pW = pL * (k ? 0.25 : 0.20);
+      const rufPh = rnd(0, TAU);
+
+      for (let i = 0; i < 290; i++) {
+        const u = Math.pow(rand(), 0.84), v = rnd(-1, 1), av = Math.abs(v);
+        const w = pW * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.74)), 0.70);
+        const rad = pL * (0.04 + 0.92 * u + 0.13 * u * u);
+        // Subtle edge ruffle + central midrib groove
+        const ruffle = Math.sin(u * 18.0 + rufPh) * 0.022 * pL * av * av * smooth(0.2, 0.7, u);
+        const groove = -0.015 * pL * Math.exp(-av * av * 35.0);
+        const z = pL * (0.48 * u - 0.58 * u * u * u) - 0.18 * v * v * w + ruffle + groove;
+        const lat = v * w;
+        const Wp = fr.pt([ca * rad - sa * lat, sa * rad + ca * lat, z]);
+
+        let c;
+        if (tintWhite) {
+          c = mix3(LILY_C.pink, LILY_C.ivory, smooth(0.15, 0.85, u) * 0.85 + smooth(0.5, 1.0, av) * 0.35);
+        } else {
+          c = mix3(LILY_C.crimson, LILY_C.pink, smooth(0.24, 0.84, av));
+          if (av < 0.10 && u > 0.22) c = mix3(c, LILY_C.deep, 0.35 * (1 - av / 0.10));
+          c = mix3(c, LILY_C.ivory, Math.max(smooth(0.76, 1.0, av), smooth(0.84, 1.0, u) * 0.72));
+        }
+
+        // Stargazer lily dark speckles near the throat
+        if (u > 0.14 && u < 0.62 && av < 0.68 && Math.sin(u * 68 + v * 31 + p * 7) > 0.92) {
+          c = mix3(c, LILY_C.deep, 0.85);
+        }
+
+        const nect = (1 - smooth(0.10, 0.42, u)) * (1 - smooth(0.10, 0.45, av));
+        c = mix3(c, LILY_C.nectar, nect);
+        let sh = (0.58 + 0.52 * u) * rnd(0.86, 1.15);
+        if (rand() < 0.045) sh *= 1.48;
+        put(PTS, Wp, c.map(x => Math.min(1, x * sh)), rand(), 1.02);
+      }
+    }
+  }
+
+  // 6 stamens with fuller glowing anthers + 1 central pistil
+  for (let s = 0; s < 7; s++) {
+    const isPistil = s === 6;
+    const a = isPistil ? rnd(0, TAU) : rot0 + s * (TAU / 6) + 0.2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const sL = L * (isPistil ? 0.80 : 0.72);
+    const spread = isPistil ? 0.08 : 0.26;
+    for (let i = 0; i < 32; i++) {
+      const u = rand();
+      const r = spread * sL * u * u, z = sL * u * (1 - 0.12 * u);
+      const Wp = fr.pt([ca * r, sa * r, z]);
+      const isTip = u > 0.85;
+      const col = isPistil
+        ? (isTip ? [0.48, 0.66, 0.26] : LILY_C.pistil)
+        : (isTip ? LILY_C.anther : LILY_C.nectar);
+      put(PTS, Wp, col, rand(), isTip ? 1.48 : 0.85);
+    }
+  }
+}
+
+// --- DETAILED HYDRANGEA ---
+function addHydrangeaBush(bx, bz, height, radius, hueBase) {
+  const center = [bx, height, bz];
+
+  // Woody stem
+  for (let i = 0; i < 120; i++) {
+    const t = rand(), th = rnd(0, TAU), r = 0.03;
+    put(PTS, [bx + Math.cos(th) * r, t * (height - radius * 0.35), bz + Math.sin(th) * r], GRASS_BASE, rand(), 1.0);
+  }
+
+  // Broad framing leaves
+  for (let l = 0; l < 5; l++) {
+    const az = l * (TAU / 5) + rnd(-0.22, 0.22);
+    const ca = Math.cos(az), sa = Math.sin(az);
+    const L = radius * 1.12, W = radius * 0.46, ly = height - radius * 0.50;
+    for (let i = 0; i < 110; i++) {
+      const u = Math.pow(rand(), 0.8), v = rnd(-1, 1), av = Math.abs(v);
+      const w = W * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.75);
+      const r = radius * 0.32 + u * L, lat = v * w;
+      let col = mix3(GRASS_BASE, GRASS_MID, 0.2 + 0.7 * u);
+      if (av < 0.06) col = mix3(col, GRASS_TIP, 0.55);
+      put(PTS, [bx + ca * r - sa * lat, ly - 0.24 * u * u * L, bz + sa * r + ca * lat], col, rand(), 0.98);
+    }
+  }
+
+  // Dense Fibonacci dome of 48 detailed 4-petaled florets
+  const florets = 48;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let f = 0; f < florets; f++) {
+    const t = f / (florets - 1);
+    const y = 1 - t * 1.42;
+    const rr = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = golden * f;
+    const dx = Math.cos(th) * rr, dz = Math.sin(th) * rr, dy = y * 0.85;
+    const jit = rnd(0.92, 1.08);
+    const pos = [center[0] + dx * radius * jit, center[1] + dy * radius * jit, center[2] + dz * radius * jit];
+    const fr = frame(pos, norm([dx, dy, dz]));
+
+    const hue = clamp(hueBase + dy * 0.22 + rnd(-0.2, 0.2), 0, 1);
+    const baseCol = hue < 0.5
+      ? mix3(HYD_C.deepBlue, HYD_C.lavender, hue * 2)
+      : mix3(HYD_C.lavender, HYD_C.blush, (hue - 0.5) * 2);
+    const edgeCol = hue < 0.5
+      ? mix3(HYD_C.skyBlue, HYD_C.cream, 0.45 + hue * 0.35)
+      : mix3(HYD_C.blush, HYD_C.cream, 0.55);
+
+    const fSize = radius * rnd(0.24, 0.31), rot0 = rnd(0, TAU);
+    for (let p = 0; p < 4; p++) {
+      const az = rot0 + p * (TAU / 4) + rnd(-0.06, 0.06);
+      const ca = Math.cos(az), sa = Math.sin(az);
+      const pL = fSize, pW = fSize * 0.64;
+      for (let i = 0; i < 22; i++) {
+        const u = Math.pow(rand(), 0.72), v = rnd(-1, 1), av = Math.abs(v);
+        const w = pW * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.68)), 0.75);
+        const r = 0.07 * pL + u * pL, lat = v * w;
+        const z = (0.24 * u * u - 0.10 * v * v * u) * pL;
+        const Wp = fr.pt([ca * r - sa * lat, sa * r + ca * lat, z]);
+
+        const vein = Math.exp(-av * av * 35.0) * 0.16;
+        let c = mix3(baseCol, edgeCol, smooth(0.2, 0.95, u) * 0.75 + smooth(0.65, 1.0, av) * 0.25);
+        c = mix3(c, HYD_C.cream, vein + smooth(0.84, 1.0, u) * 0.32);
+        let sh = (0.58 + 0.52 * Math.max(0, dy)) * rnd(0.86, 1.14);
+        if (rand() < 0.04) sh *= 1.42;
+        put(PTS, Wp, c.map(x => Math.min(1, x * sh)), rand(), 1.06);
+      }
+    }
+
+    // 3-point glowing pearl center
+    for (let c0 = 0; c0 < 3; c0++) {
+      const ca = c0 * (TAU / 3), cr = fSize * 0.045;
+      put(PTS, fr.pt([Math.cos(ca) * cr, Math.sin(ca) * cr, fSize * 0.06]), HYD_C.center, rand(), 1.25);
+    }
+  }
+}
+
+// --- BUILD THICK INFINITE 2D GARDEN TILE ---
+function buildGarden() {
+  // 1. Thick mossy meadow ground
+  for (let i = 0; i < 30000; i++) {
+    const x = rnd(0, TILE_X);
+    const z = rnd(0, TILE_Z);
+    const y = -0.02 + 0.04 * Math.sin(x * 0.5 + z * 0.4);
+    const isPetal = rand() < 0.05;
+    let col;
+    if (isPetal) {
+      col = rand() < 0.5 ? mix3(LILY_C.pink, LILY_C.ivory, rand()) : mix3(HYD_C.skyBlue, HYD_C.lavender, rand());
+      col = col.map(v => v * 0.65);
+    } else {
+      col = mix3([0.04, 0.14, 0.09], [0.11, 0.32, 0.18], rand());
+    }
+    put(PTS, [x, y, z], col, rand(), isPetal ? 1.15 : 1.05);
+  }
+
+  // 2. Dense 3D grass blades
+  for (let b = 0; b < 5500; b++) {
+    const gx = rnd(0, TILE_X);
+    const gz = rnd(0, TILE_Z);
+    const bh = rnd(0.20, 0.58);
+    const ang = rnd(0, TAU);
+    const lean = rnd(0.06, 0.22);
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const segs = 6;
+    for (let k = 0; k < segs; k++) {
+      const u = k / (segs - 1);
+      const px = gx + ca * lean * u * u;
+      const py = u * bh;
+      const pz = gz + sa * lean * u * u;
+      put(PTS, [px, py, pz], mix3(GRASS_BASE, GRASS_TIP, Math.pow(u, 1.15)), rand(), 0.95);
+    }
+  }
+
+  // 3. Thick 9 x 10 grid of high-detail Lilies & Hydrangeas
+  const gxN = 9, gzN = 10;
+  for (let ix = 0; ix < gxN; ix++) {
+    for (let iz = 0; iz < gzN; iz++) {
+      const x = ((ix + rnd(0.12, 0.88)) / gxN) * TILE_X;
+      const z = ((iz + rnd(0.12, 0.88)) / gzN) * TILE_Z;
+      const isHydrangea = (ix + iz) % 2 === 0;
+      if (isHydrangea) {
+        addHydrangeaBush(x, z, rnd(0.68, 1.32), rnd(0.48, 0.74), rnd(0.05, 0.88));
+      } else {
+        addLilyPlant(x, z, rnd(0.92, 1.72), rnd(0.86, 1.24), rnd(0, TAU));
+      }
+    }
+  }
+
+  // 4. Floating golden pollen & fireflies
+  for (let i = 0; i < 700; i++) {
+    const p = [rnd(0, TILE_X), rnd(0.15, 2.5), rnd(0, TILE_Z)];
+    const col = rand() < 0.72 ? [1.0, 0.90, 0.48] : [0.76, 0.88, 1.0];
+    put(POLLEN, p, col, rand(), rnd(1.6, 3.2));
+  }
+}
+buildGarden();
+
+// --- 3D HONEYBEE FOR OPENING CROSSOVER ---
+const beeTrail = [];
+const beeVerts = [];
+function buildBeeVerts(bx, by, bz, fwd, right, up, t, alpha) {
+  beeVerts.length = 0;
+  if (alpha <= 0.01) return;
+
+  if (beeTrail.length === 0 || Math.hypot(bx - beeTrail[beeTrail.length - 1][0], by - beeTrail[beeTrail.length - 1][1], bz - beeTrail[beeTrail.length - 1][2]) > 0.025) {
+    beeTrail.push([bx, by, bz]);
+    if (beeTrail.length > 28) beeTrail.shift();
+  }
+  for (let i = 0; i < beeTrail.length; i++) {
+    const f = i / beeTrail.length;
+    put(beeVerts, beeTrail[i], [1.0, 0.88, 0.42], f * 0.65 * alpha, 1.2 + f * 1.4);
+  }
+
+  const segs = [
+    { o:  0.095, sz: 2.6, col: [0.16, 0.11, 0.06] },
+    { o:  0.055, sz: 3.6, col: [1.00, 0.82, 0.16] },
+    { o:  0.018, sz: 3.5, col: [0.12, 0.08, 0.04] },
+    { o: -0.018, sz: 3.8, col: [1.00, 0.78, 0.12] },
+    { o: -0.054, sz: 3.3, col: [0.12, 0.08, 0.04] },
+    { o: -0.086, sz: 2.6, col: [1.00, 0.74, 0.10] },
+    { o: -0.112, sz: 1.7, col: [0.14, 0.09, 0.05] },
+  ];
+  for (const s of segs) {
+    put(beeVerts, [bx + fwd[0] * s.o, by + fwd[1] * s.o, bz + fwd[2] * s.o], s.col, alpha, s.sz);
+  }
+
+  for (const side of [-1, 1]) {
+    put(beeVerts, [
+      bx + fwd[0] * 0.108 + right[0] * side * 0.028 + up[0] * 0.01,
+      by + fwd[1] * 0.108 + right[1] * side * 0.028 + up[1] * 0.01,
+      bz + fwd[2] * 0.108 + right[2] * side * 0.028 + up[2] * 0.01,
+    ], [0.35, 0.24, 0.15], alpha, 1.6);
+  }
+
+  const flap = Math.sin(t * 58.0);
+  const lift = 0.04 + 0.055 * flap;
+  for (const side of [-1, 1]) {
+    for (let w = 1; w <= 4; w++) {
+      const wf = w / 4;
+      const wx = bx + fwd[0] * (0.04 - wf * 0.045) + right[0] * (side * wf * 0.12) + up[0] * (lift * wf + 0.025);
+      const wy = by + fwd[1] * (0.04 - wf * 0.045) + right[1] * (side * wf * 0.12) + up[1] * (lift * wf + 0.025);
+      const wz = bz + fwd[2] * (0.04 - wf * 0.045) + right[2] * (side * wf * 0.12) + up[2] * (lift * wf + 0.025);
+      put(beeVerts, [wx, wy, wz], [0.92, 0.97, 1.0], 0.65 * alpha, 2.0 + (1 - wf) * 0.9);
+    }
+  }
+}
+
+// --- SHADERS ---
+const VS = `
+precision mediump float;
+attribute vec3 aPos, aCol;
+attribute vec2 aSS;
+uniform vec3 uCamPos;
+uniform mat3 uCamRot;
+uniform float uT, uTileX, uTileZ, uF, uAsp, uPs, uMode;
+varying vec4 vC;
+
+void main() {
+  float seed = aSS.x;
+  float sz = aSS.y;
+  vec3 rel;
+
+  if (uMode > 1.5) {
+    rel = aPos - uCamPos;
+  } else {
+    float rx = mod(aPos.x - uCamPos.x + uTileX * 0.5, uTileX) - uTileX * 0.5;
+    float rz = mod(aPos.z - uCamPos.z + (uTileZ - 4.0), uTileZ) - (uTileZ - 4.0);
+    float py = aPos.y;
+
+    if (uMode > 0.5) {
+      rx += sin(uT * 0.9 + seed * 31.0) * 0.35;
+      py += cos(uT * 1.1 + seed * 23.0) * 0.22;
+    } else {
+      float sway = max(0.0, py) * 0.04;
+      rx += sin(uT * 1.15 + aPos.z * 0.4 + aPos.x * 0.5) * sway;
+      rz += cos(uT * 0.95 + aPos.x * 0.5) * sway * 0.5;
+    }
+    rel = vec3(rx, py - uCamPos.y, rz);
+  }
+
+  vec3 q = uCamRot * rel;
+  float depth = -q.z;
+
+  if (depth < 0.08 || depth > uTileZ - 4.2) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vC = vec4(0.0);
+    return;
+  }
+
+  float clipZ = depth * 1.006 - 0.16;
+  gl_Position = vec4(q.x * uF / uAsp, q.y * uF, clipZ, depth);
+
+  if (uMode > 1.5) {
+    gl_PointSize = clamp(uPs * sz * 2.1 / depth, 2.0, 42.0);
+    vC = vec4(aCol, seed);
+    return;
+  }
+
+  float horizDist = length(rel.xz);
+  float farFade = smoothstep(uTileX * 0.48, uTileX * 0.28, horizDist)
+                * smoothstep(uTileZ - 4.5, uTileZ - 12.0, depth);
+  float nearFade = smoothstep(0.25, 1.15, depth);
+  float alpha = farFade * nearFade;
+
+  vec3 fogCol = vec3(0.06, 0.05, 0.15);
+  float fogAmt = smoothstep(5.0, uTileX * 0.46, horizDist) * 0.72;
+  vec3 col = mix(aCol, fogCol, fogAmt);
+
+  float twinkle = uMode > 0.5 ? (0.45 + 0.55 * sin(uT * 3.2 + seed * 50.0)) : 1.0;
+  gl_PointSize = clamp(uPs * sz * (uMode > 0.5 ? (1.2 + 0.6 * twinkle) : 1.0) * 4.2 / depth, 1.2, 26.0);
+  vC = vec4(col, alpha * twinkle);
+}`;
+
+const FS = `
+precision mediump float;
+uniform float uMode;
+varying vec4 vC;
+
+void main() {
+  vec2 d = gl_PointCoord - 0.5;
+  float r = dot(d, d) * 4.0;
+  if (r > 1.0) discard;
+  float pwr = (uMode > 0.5 && uMode < 1.5) ? 2.2 : 1.3;
+  float glow = pow(1.0 - r, pwr);
+  gl_FragColor = vec4(vC.rgb * (0.95 + 0.35 * glow), vC.a * glow);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+const loc = {
+  aPos: gl.getAttribLocation(prog, 'aPos'),
+  aCol: gl.getAttribLocation(prog, 'aCol'),
+  aSS:  gl.getAttribLocation(prog, 'aSS'),
+};
+const U = {};
+for (const n of ['uCamPos', 'uCamRot', 'uT', 'uTileX', 'uTileZ', 'uF', 'uAsp', 'uPs', 'uMode']) {
+  U[n] = gl.getUniformLocation(prog, n);
+}
+
+function makeBuf(arr) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+  return { b, n: arr.length / 8 };
+}
+const B = {
+  pts: makeBuf(PTS),
+  pollen: makeBuf(POLLEN),
+  bee: { b: gl.createBuffer(), n: 0 },
+};
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  const S = 32;
+  gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aSS);  gl.vertexAttribPointer(loc.aSS,  2, gl.FLOAT, false, S, 24);
+}
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize);
+resize();
+
+// Steering & look controls
+const look = { x: 0, y: 0, tx: 0, ty: 0, boost: 0, down: false };
+const keys = { left: false, right: false, fast: false };
+
+addEventListener('pointermove', e => {
+  look.tx = (e.clientX / W) * 2 - 1;
+  look.ty = (e.clientY / H) * 2 - 1;
+});
+addEventListener('pointerdown', e => {
+  if (e.target.id !== 'replay') look.down = true;
+});
+addEventListener('pointerup', () => { look.down = false; });
+
+addEventListener('keydown', e => {
+  if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft')  keys.left = true;
+  if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') keys.right = true;
+  if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp' || e.key === ' ') keys.fast = true;
+});
+addEventListener('keyup', e => {
+  if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft')  keys.left = false;
+  if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') keys.right = false;
+  if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp' || e.key === ' ') keys.fast = false;
+});
+
+let introTime = 0, steerX = 0, steerVel = 0;
+document.getElementById('replay').onclick = () => {
+  introTime = 0;
+  beeTrail.length = 0;
+};
+
+// Endless gentle zig-zag + free lateral steering
+function beePos(tr, t, sx) {
+  const s = tr * 0.28;
+  return [
+    Math.sin(s * 0.72) * 1.65 + Math.sin(s * 1.48) * 0.35 + sx,
+    1.02 + Math.sin(s * 1.12) * 0.22 + Math.sin(t * 9.5) * 0.012,
+    -tr,
+  ];
+}
+
+function lookAtMat(eye, target, roll) {
+  const f = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+  let r = cross(f, [0, 1, 0]);
+  if (Math.hypot(...r) < 1e-3) r = [1, 0, 0];
+  r = norm(r);
+  const u = cross(r, f);
+
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const rx = [r[0] * cr + u[0] * sr, r[1] * cr + u[1] * sr, r[2] * cr + u[2] * sr];
+  const ux = [-r[0] * sr + u[0] * cr, -r[1] * sr + u[1] * cr, -r[2] * sr + u[2] * cr];
+
+  return [
+    rx[0], ux[0], -f[0],
+    rx[1], ux[1], -f[1],
+    rx[2], ux[2], -f[2],
+  ];
+}
+
+let t = 0, travel = 0, last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  t += dt;
+  introTime += dt;
+
+  // Slower, calmer default bee speed (1.15) with smooth hold-to-glide boost
+  const boosting = look.down || keys.fast;
+  look.boost += ((boosting ? 1 : 0) - look.boost) * 0.06;
+  const speed = 1.15 + look.boost * 1.9;
+  travel += speed * dt;
+
+  look.x += (look.tx - look.x) * 0.06;
+  look.y += (look.ty - look.y) * 0.06;
+
+  const povActive = smooth(6.2, 7.6, introTime);
+  const keyDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  const mouseSteer = Math.abs(look.x) > 0.16 ? (look.x - Math.sign(look.x) * 0.16) * 1.35 : 0;
+  const targetSteerVel = (keyDir * 2.6 + mouseSteer * 1.8) * povActive;
+  steerVel += (targetSteerVel - steerVel) * 0.07;
+  steerX += steerVel * dt;
+
+  const bp = beePos(travel, t, steerX);
+  const bpNext = beePos(travel + 0.15, t + 0.05, steerX + steerVel * 0.07);
+  const fwd = norm([bpNext[0] - bp[0], bpNext[1] - bp[1], bpNext[2] - bp[2]]);
+  let right = cross(fwd, [0, 1, 0]);
+  if (Math.hypot(...right) < 1e-3) right = [1, 0, 0];
+  right = norm(right);
+  const up = cross(right, fwd);
+
+  // Opening cinematic crossover: 3rd-person orbit -> zoom into bee's eyes -> 1st-person POV
+  const panOrbit = smooth(0.0, 4.2, introTime);
+  const zoomIn   = smooth(3.6, 7.2, introTime);
+  const beeAlpha = 1.0 - smooth(6.1, 7.0, introTime);
+
+  const orbitAng = mix(0.95, 0.0, panOrbit);
+  const dist = mix(1.05, 0.0, zoomIn);
+  const heightOff = mix(0.26, 0.0, zoomIn);
+
+  const camX = bp[0] - fwd[0] * Math.cos(orbitAng) * dist + right[0] * Math.sin(orbitAng) * dist;
+  const camY = bp[1] + heightOff;
+  const camZ = bp[2] - fwd[2] * Math.cos(orbitAng) * dist + right[2] * Math.sin(orbitAng) * dist;
+
+  const lookAhead = mix(0.10, 4.5, zoomIn);
+  const target = [
+    bp[0] + fwd[0] * lookAhead + right[0] * (look.x * 1.3 * povActive),
+    bp[1] + fwd[1] * lookAhead - look.y * 1.1 * povActive - 0.15 * zoomIn,
+    bp[2] + fwd[2] * lookAhead,
+  ];
+  const roll = (-fwd[0] * 0.22 - steerVel * 0.045) * zoomIn;
+
+  const asp = cv.width / cv.height;
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  gl.uniform3f(U.uCamPos, camX, camY, camZ);
+  gl.uniformMatrix3fv(U.uCamRot, false, lookAtMat([camX, camY, camZ], target, roll));
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uTileX, TILE_X);
+  gl.uniform1f(U.uTileZ, TILE_Z);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, 1.38);
+  gl.uniform1f(U.uPs, Math.max(2.2, Math.min(cv.height, cv.width) / 900 * 3.4));
+
+  // 1. Detailed infinite lilies, hydrangeas & grass meadow
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(true);
+  gl.uniform1f(U.uMode, 0.0);
+  bind(B.pts);
+  gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+  // 2. 3D Honeybee during the opening pan
+  if (beeAlpha > 0.01) {
+    buildBeeVerts(bp[0], bp[1], bp[2], fwd, right, up, t, beeAlpha);
+    gl.bindBuffer(gl.ARRAY_BUFFER, B.bee.b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(beeVerts), gl.DYNAMIC_DRAW);
+    B.bee.n = beeVerts.length / 8;
+    gl.depthMask(false);
+    gl.uniform1f(U.uMode, 2.0);
+    bind(B.bee);
+    gl.drawArrays(gl.POINTS, 0, B.bee.n);
+  }
+
+  // 3. Additive glowing pollen & fireflies
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.depthMask(false);
+  gl.uniform1f(U.uMode, 1.0);
+  bind(B.pollen);
+  gl.drawArrays(gl.POINTS, 0, B.pollen.n);
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

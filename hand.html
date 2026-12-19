@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Red Thread</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #020103;
+    font-family: "Courier New", monospace;
+    color: #ffe8ec;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  #status {
+    position: relative;
+    z-index: 10;
+    max-width: 460px;
+    padding: 20px 26px;
+    border-radius: 14px;
+    background: rgba(20, 6, 12, 0.92);
+    border: 1px solid rgba(255, 110, 130, 0.35);
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.6;
+    display: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status"></div>
+
+<script>
+const IMG_SRC = 'images/ribbon.jpeg';
+const CHARS = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+
+// Edit the 3 lines here if you want to tweak the wording (e.g. 'You !!!')
+const TEXT_LINES = ['Something', 'For', 'You'];
+
+const C = document.getElementById('c');
+const X = C.getContext('2d');
+const statusEl = document.getElementById('status');
+
+let W = 0, H = 0, DPR = 1, COLS = 280, ROWS = 0, DATA = [], TEXT_DATA = [], t0 = 0;
+let bakedStatic = null;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth;
+  H = innerHeight;
+  C.width = Math.round(W * DPR);
+  C.height = Math.round(H * DPR);
+  X.setTransform(DPR, 0, 0, DPR, 0, 0);
+  bakedStatic = null;
+}
+addEventListener('resize', resize);
+resize();
+
+function showMsg(html) {
+  statusEl.innerHTML = html;
+  statusEl.style.display = 'block';
+}
+
+function buildAsciiText(occupied) {
+  TEXT_DATA = [];
+  const scale = 2;
+  const tw = COLS * scale;
+  const th = Math.round(ROWS * 1.45 * scale);
+
+  const tc = document.createElement('canvas');
+  tc.width = tw;
+  tc.height = th;
+  const tq = tc.getContext('2d');
+
+  const fontSize = Math.round(tw * 0.068);
+  tq.font = `italic bold ${fontSize}px Georgia, "Times New Roman", serif`;
+  tq.textAlign = 'center';
+  tq.textBaseline = 'middle';
+
+  // Warm ivory-to-rose-peach gradient matching the hands & ribbon aesthetic
+  const grad = tq.createLinearGradient(0, th * 0.58, 0, th * 0.96);
+  grad.addColorStop(0, '#fff2e8');
+  grad.addColorStop(0.55, '#f2c1a8');
+  grad.addColorStop(1, '#e89684');
+
+  tq.fillStyle = grad;
+  tq.shadowColor = 'rgba(255, 110, 110, 0.55)';
+  tq.shadowBlur = 4;
+
+  // Positioned directly under the left hand
+  const cx = tw * 0.22;
+  const lineYs = [th * 0.67, th * 0.79, th * 0.91];
+  TEXT_LINES.forEach((line, idx) => {
+    tq.fillText(line, cx, lineYs[idx]);
+  });
+
+  const td = tq.getImageData(0, 0, tw, th).data;
+  const yStart = Math.floor(ROWS * 0.54);
+  const xEnd = Math.floor(COLS * 0.48);
+
+  for (let y = yStart; y < ROWS; y++) {
+    const sy = Math.min(th - 1, Math.round(y * 1.45 * scale));
+    for (let x = 0; x < xEnd; x++) {
+      if (occupied[y * COLS + x]) continue;
+      const sx = Math.min(tw - 1, Math.round(x * scale));
+      const i = (sy * tw + sx) * 4;
+      const a = td[i + 3];
+      if (a < 38) continue;
+
+      const r = td[i], g = td[i + 1], b = td[i + 2];
+      const lum = (a / 255) * 0.95;
+      const idx = Math.min(CHARS.length - 1, Math.max(3, Math.floor(lum * CHARS.length)));
+      TEXT_DATA.push([x, y, CHARS[idx], r, g, b, a / 255]);
+    }
+  }
+}
+
+const im = new Image();
+im.onload = () => {
+  const rotW = im.height;
+  const rotH = im.width;
+  ROWS = Math.max(50, Math.round(COLS * (rotH / rotW) / 1.45));
+
+  const off = document.createElement('canvas');
+  off.width = COLS;
+  off.height = ROWS;
+  const q = off.getContext('2d');
+
+  q.save();
+  q.translate(COLS, 0);
+  q.rotate(Math.PI / 2);
+  q.drawImage(im, 0, 0, ROWS, COLS);
+  q.restore();
+
+  let d;
+  try {
+    d = q.getImageData(0, 0, COLS, ROWS).data;
+  } catch (err) {
+    showMsg(
+      '<strong>Chrome blocked local pixel reading (file://)</strong><br><br>' +
+      'Open this at <code>http://localhost:8000/ribbon.html</code> while your Python server is running.'
+    );
+    return;
+  }
+
+  DATA = [];
+  const occupied = new Uint8Array(COLS * ROWS);
+
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const i = (y * COLS + x) * 4;
+      let r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r + g + b < 22) continue;
+
+      occupied[y * COLS + x] = 1;
+
+      const isRibbon = (r > 45 && g < 78 && b < 68 && r > g * 2.05 && r > b * 2.2) ? 1 : 0;
+
+      let chVal;
+      if (isRibbon) {
+        r = Math.min(255, Math.round(r * 1.9 + 65));
+        g = Math.min(55, Math.round(g * 0.6));
+        b = Math.min(55, Math.round(b * 0.6));
+        const rLum = Math.min(1, r / 255);
+        const rIdx = Math.min(CHARS.length - 1, Math.max(Math.floor(CHARS.length * 0.58), Math.floor(rLum * CHARS.length)));
+        chVal = CHARS[rIdx];
+      } else {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const idx = Math.min(CHARS.length - 1, Math.max(2, Math.floor(lum * CHARS.length)));
+        chVal = CHARS[idx];
+      }
+
+      const isLeft = x < COLS * 0.5 ? 1 : 0;
+      DATA.push([x, y, chVal, r, g, b, isRibbon, isLeft]);
+    }
+  }
+
+  buildAsciiText(occupied);
+  t0 = performance.now() / 1000;
+};
+
+im.onerror = () => {
+  showMsg(
+    'Could not find <code>images/ribbon.jpeg</code>.<br>' +
+    'Make sure the photo is inside the <b>images</b> folder and named <b>ribbon.jpeg</b>.'
+  );
+};
+
+im.src = IMG_SRC;
+
+function getLayout() {
+  const cw = Math.min((W * 0.94) / COLS, (H * 0.88) / (ROWS * 1.45));
+  const ch = cw * 1.45;
+  const sx = (W - COLS * cw) / 2;
+  const sy = (H - ROWS * ch) / 2;
+  return { cw, ch, sx, sy, fs: Math.max(2.6, cw * 1.45) };
+}
+
+function bakeStaticLayers() {
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  const q = cv.getContext('2d');
+  q.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const { cw, ch, sx, sy, fs } = getLayout();
+  q.font = `bold ${fs}px "Courier New", monospace`;
+  q.textAlign = 'center';
+  q.textBaseline = 'middle';
+
+  // 1. Static hands
+  for (let i = 0; i < DATA.length; i++) {
+    const [x, y, chVal, r, g, b, isRibbon] = DATA[i];
+    if (isRibbon) continue;
+    q.fillStyle = `rgb(${r},${g},${b})`;
+    q.fillText(chVal, sx + x * cw, sy + y * ch);
+  }
+
+  // 2. Micro-ASCII "Something For You" under the left hand
+  q.save();
+  q.shadowColor = 'rgba(255, 130, 120, 0.45)';
+  q.shadowBlur = 5;
+  for (let i = 0; i < TEXT_DATA.length; i++) {
+    const [x, y, chVal, r, g, b, a] = TEXT_DATA[i];
+    q.fillStyle = `rgba(${r},${g},${b},${a})`;
+    q.fillText(chVal, sx + x * cw, sy + y * ch);
+  }
+  q.restore();
+
+  bakedStatic = cv;
+}
+
+function loop(ms) {
+  const t = ms / 1000 - t0;
+  X.clearRect(0, 0, W, H);
+
+  if (DATA.length) {
+    const { cw, ch, sx, sy, fs } = getLayout();
+    X.font = `bold ${fs}px "Courier New", monospace`;
+    X.textAlign = 'center';
+    X.textBaseline = 'middle';
+
+    if (t > 3.6) {
+      if (!bakedStatic) bakeStaticLayers();
+      X.drawImage(bakedStatic, 0, 0, W, H);
+
+      // Glowing, gently shimmering red ribbon
+      X.save();
+      X.shadowColor = 'rgba(255, 25, 45, 0.75)';
+      X.shadowBlur = 8;
+
+      for (let i = 0; i < DATA.length; i++) {
+        const [x, y, chVal, r, g, b, isRibbon] = DATA[i];
+        if (!isRibbon) continue;
+        const glow = 0.92 + 0.16 * Math.sin(t * 2.6 - x * 0.06);
+        const rr = Math.min(255, Math.round(r * glow + 25));
+        const gg = Math.min(70, Math.round(g * glow));
+        const bb = Math.min(70, Math.round(b * glow));
+        X.fillStyle = `rgb(${rr},${gg},${bb})`;
+        X.fillText(chVal, sx + x * cw, sy + y * ch);
+      }
+      X.restore();
+    } else {
+      // Hands & ribbon reveal
+      for (let i = 0; i < DATA.length; i++) {
+        const [x, y, chVal, r, g, b, isRibbon, isLeft] = DATA[i];
+        let delay = isRibbon ? (x / COLS) * 1.4 + 0.35 : 0.15 + Math.abs(x / COLS - 0.5) * 0.6;
+        const p = Math.max(0, Math.min(1, (t - delay) / 1.0));
+        if (p <= 0) continue;
+        const e = 1 - Math.pow(1 - p, 3);
+
+        const ox = isRibbon ? 0 : (isLeft ? -34 : 34) * (1 - e);
+        X.fillStyle = `rgba(${r},${g},${b},${e})`;
+        X.fillText(chVal, sx + x * cw + ox, sy + y * ch);
+      }
+
+      // Micro-ASCII "Something For You" fades in smoothly right under the left hand
+      for (let i = 0; i < TEXT_DATA.length; i++) {
+        const [x, y, chVal, r, g, b, a] = TEXT_DATA[i];
+        const delay = 1.5 + (y / ROWS - 0.55) * 1.4 + (x / COLS) * 0.9;
+        const p = Math.max(0, Math.min(1, (t - delay) / 0.75));
+        if (p <= 0) continue;
+        const e = 1 - Math.pow(1 - p, 3);
+        X.fillStyle = `rgba(${r},${g},${b},${a * e})`;
+        X.fillText(chVal, sx + x * cw, sy + y * ch + (1 - e) * 6);
+      }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
